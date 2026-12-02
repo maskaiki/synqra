@@ -42,6 +42,40 @@ interface TanyaRequestBody {
   history?: TanyaHistoryItem[];
 }
 
+const STOPWORDS_ID = new Set([
+  'yang', 'dan', 'atau', 'dari', 'untuk', 'dengan', 'pada', 'dalam', 'adalah',
+  'ini', 'itu', 'akan', 'ingin', 'mau', 'bisa', 'dapat', 'tidak', 'bukan',
+  'sudah', 'belum', 'saja', 'juga', 'hanya', 'lebih', 'sangat', 'harus',
+  'boleh', 'perlu', 'kapan', 'siapa', 'dimana', 'mana', 'kemana', 'bagaimana',
+  'kenapa', 'mengapa', 'apakah', 'apa', 'ada', 'kembali', 'hilang', 'ilang',
+  'pergi', 'datang', 'bumi', 'dunia', 'hari', 'besok', 'kemarin', 'sekarang',
+  'nanti', 'coba', 'tolong', 'kasih', 'buat', 'bikin', 'lihat', 'tanya',
+  'jawab', 'kamu', 'anda', 'saya', 'aku', 'kita', 'mereka', 'dia', 'nya',
+  'tentang', 'soal', 'cara', 'jika', 'kalau', 'bila', 'saat', 'ketika',
+]);
+
+const DOMAIN_SCOPE_PATTERN =
+  /(synqra|cdu|unit\s*11|kilang|balongan|pertamina|rdmp|aset|peralatan|mesin|pompa|pump|valve|katup|kolom|column|furnace|heater|desalter|exchanger|preheater|cooler|fin-?fan|pipa|pipe|spool|seal|bearing|impeller|motor|kompresor|compressor|drum|vessel|tangki|tank|tray|tube|bundle|burner|strainer|flange|gasket|packing|stem|aktuator|positioner|sensor|dcs|vibrasi|getar|bocor|rembes|leak|korosi|karat|fouling|coking|flooding|weeping|kavitasi|stiction|histeresis|tmt|delta-?t|delta-?p|\bdp\b|tekanan|pressure|suhu|temperatur|panas|overheat|aliran|flow|h2s|hcl|nh4cl|kaustik|caustic|naftenat|tan|sop|prosedur|operasi|operasional|paper|jurnal|referensi|literatur|kasus|laporan|verifikasi|verified|praduga|triage|investigasi|knowledge|graph|sitasi|bukti|safety|k3|hse|hsse|inspeksi|maintenance|pemeliharaan|shutdown|downtime|anomali|kerusakan|kegagalan|gejala|penyebab|tindakan|perbaikan|risiko|alarp|hazop|fmea|crude|naphtha|kerosene|lgo|hgo|residue|overhead|reflux|preheat|stripper|stabilizer|splitter|sour\s*water|gamma\s*scan|paut|iris|hydrotest|saybolt|rvp|pe25|al24|pn25|mb17|yp11|near\s*miss|peringatan\s*dini|shift|lapor\s*cepat|nameplate|11-[a-z]|p-101|e-201|fcv)/i;
+
+const FOLLOWUP_PATTERN =
+  /^(jelaskan|rincikan|lanjut|bagaimana\s+(penanganannya|solusinya|mitigasinya|verifikasinya|tindakannya)|apa\s+(penyebabnya|buktinya|rekomendasinya|tindakannya)|poin\s*\d|nomor\s*\d|kasus\s*\[?\d|referensi|sumbernya|buktinya)/i;
+
+const OUT_OF_SCOPE_FALLBACK_TEXT =
+  'Pertanyaan tersebut berada di luar ruang lingkup teknis SYNQRA. Asisten ini dikhususkan untuk analisis kegagalan peralatan, prosedur operasi, keselamatan proses, serta basis pengetahuan Unit 11 CDU PT Pertamina RU VI Balongan.';
+
+function cleanOutOfScopeAnswer(raw: string): string {
+  const withoutMarker = raw.replace(/@@OUT_OF_SCOPE@@/gi, '').trim();
+  const firstBlock = withoutMarker
+    .split(/\n(?:@@SECTION@@|(?:Fakta Terverifikasi|Dugaan Awal|Langkah Rekomendasi|Rekomendasi Tindakan|Acuan Literatur)\s*:)/i)[0]
+    .trim();
+  const withoutCitations = firstBlock
+    .replace(/\s*\[(?:\d+|[A-Z0-9]{2,8})\]/g, '')
+    .replace(/[ \t]+([.,;:!?])/g, '$1')
+    .replace(/\n{2,}/g, ' ')
+    .trim();
+  return withoutCitations || OUT_OF_SCOPE_FALLBACK_TEXT;
+}
+
 function sanitizeTanyaAnswer(raw: string, maxCitationIndex = 5): string {
   const lines = stripForbiddenDashes(raw).replace(/\r\n/g, '\n').split('\n');
   const cleanedLines: string[] = [];
@@ -226,17 +260,37 @@ export async function POST(req: NextRequest) {
     // Deteksi dinamis dari 66 kode tag + sinonim seksi Unit 11 CDU Balongan
     const explicitFilter =
       body.assetFilter && body.assetFilter !== 'ALL' ? body.assetFilter : null;
+    const directQuestionAsset = matchCdu11AssetTag(question, INITIAL_ASSETS)?.id || null;
     const detectedAsset =
       explicitFilter ||
-      matchCdu11AssetTag(question, INITIAL_ASSETS)?.id ||
+      directQuestionAsset ||
       matchCdu11AssetTag(fullSearchContext, INITIAL_ASSETS)?.id ||
       null;
+
+    // Filter keyword bermakna (buang stopword umum Indonesia agar pertanyaan non-teknis tidak palsu cocok)
+    const keywords = qLower
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !STOPWORDS_ID.has(w));
+
+    const lastAssistantMsg = [...history].reverse().find((m) => m.role === 'assistant');
+    const lastWasOutOfScope = Boolean(
+      lastAssistantMsg &&
+        /berada di luar (cakupan|ruang lingkup)/i.test(lastAssistantMsg.content)
+    );
+    const isTechnicalFollowUp =
+      history.length > 0 && !lastWasOutOfScope && FOLLOWUP_PATTERN.test(question.trim());
+
+    const hasDirectDomainKeyword =
+      Boolean(directQuestionAsset) ||
+      DOMAIN_SCOPE_PATTERN.test(question) ||
+      isTechnicalFollowUp;
 
     // Deteksi pola sistemik lintas-aset yang relevan dengan pertanyaan
     const matchedPatterns = CDU11_SYSTEMIC_PATTERNS.filter((p) => {
       const blob = `${p.title} ${p.mechanismSummary} ${p.affectedTags.join(' ')}`.toLowerCase();
       if (detectedAsset && p.affectedTags.includes(detectedAsset)) return true;
-      const qWords = qLower.split(/\s+/).filter((w) => w.length >= 4);
+      const qWords = keywords.filter((w) => w.length >= 4);
       return qWords.some((w) => blob.includes(w));
     });
     const patternCaseBoostIds = new Set(
@@ -246,10 +300,7 @@ export async function POST(req: NextRequest) {
       matchedPatterns.flatMap((p) => p.affectedTags)
     );
 
-    const keywords = qLower
-      .replace(/[^a-z0-9\s-]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 3);
+    let totalMeaningfulKeywordHits = 0;
 
     const scored = allReports
       .map((r) => {
@@ -283,6 +334,7 @@ export async function POST(req: NextRequest) {
         for (const kw of keywords) {
           if (searchable.includes(kw)) {
             score += 13;
+            totalMeaningfulKeywordHits += 1;
             if (rGejala.includes(kw)) symptomHit = true;
             else if (rPenyebab.includes(kw)) causeHit = true;
             else if (rTindakan.includes(kw)) actionHit = true;
@@ -322,6 +374,27 @@ export async function POST(req: NextRequest) {
         return { report: r, score, matchReasons };
       })
       .sort((a, b) => b.score - a.score);
+
+    // Jika pertanyaan jelas berada di luar ruang lingkup teknis SYNQRA (tidak ada tag, kata domain, maupun kecocokan kasus)
+    if (!hasDirectDomainKeyword && totalMeaningfulKeywordHits === 0) {
+      return NextResponse.json({
+        success: true,
+        outOfScope: true,
+        answer: OUT_OF_SCOPE_FALLBACK_TEXT,
+        engine: 'gemini-live',
+        citations: [],
+        detectedAsset: null,
+        verifiedCount: 0,
+        hasUnverified: false,
+        corpusStats: {
+          totalAssets: totalAssetsCount,
+          totalReports: totalReportsCount,
+          verifiedReports: totalVerifiedAll,
+          totalEvidences: totalEvidencesCount,
+          totalPapers: totalPapersCount,
+        },
+      });
+    }
 
     const topMatches = scored.slice(0, 5);
 
@@ -439,7 +512,14 @@ ATURAN KERAS (WAJIB DIPATUHI):
 5. Jika mengutip kasus berstatus PRADUGA/TRIAGE/INVESTIGATION, letakkan di bagian terpisah dan nyatakan eksplisit bahwa temuan itu masih dugaan awal/investigasi yang belum disahkan pakar.
 6. Dilarang mengarang ID kasus, alasan fiktif, atau data di luar konteks; gunakan tanda hubung biasa (-) dan hindari em-dash.
 
-ATURAN FORMAT & TIPOGRAFI (WAJIB DIPATUHI):
+ATURAN OUT-OF-SCOPE (PRIORITAS TERTINGGI - WAJIB DIPATUHI):
+- Jika pertanyaan pengguna BUKAN tentang teknik kilang migas, peralatan industri/Unit 11 CDU Balongan, keselamatan proses/K3, atau basis pengetahuan/sistem SYNQRA (misalnya tentang politik, tokoh publik, hiburan, gosip, makanan, cuaca umum, curhat, atau pertanyaan acak di luar ranah teknis):
+  1) WAJIB awali jawaban Anda dengan token persis: @@OUT_OF_SCOPE@@
+  2) Setelah token tersebut, tulis HANYA 1-2 kalimat singkat dan sopan dalam Bahasa Indonesia yang menyatakan bahwa pertanyaan tersebut berada di luar ruang lingkup teknis SYNQRA dan jelaskan singkat cakupan SYNQRA.
+  3) DILARANG KERAS menulis bagian "Fakta Terverifikasi:", "Dugaan Awal:", atau "Langkah Rekomendasi:".
+  4) DILARANG KERAS mencantumkan kode paper (seperti [RDMP22], [PE25]) ataupun nomor sitasi [1]..[${citations.length}].
+
+ATURAN FORMAT & TIPOGRAFI (HANYA UNTUK PERTANYAAN TEKNIS YANG RELEVAN):
 - DILARANG menggunakan simbol pagar (#, ##, ###), garis pemisah (---), backtick (\`), atau tanda bintang miring (*kata*) maupun garis bawah (_kata_) untuk istilah Inggris. Tulis istilah teknis secara normal tanpa tanda bintang (contoh: flooding, fouling, mechanical seal, smart positioner).
 - Susun jawaban jelas dalam blok berikut (hanya tampilkan blok yang relevan; JANGAN menulis kata label "Pembuka:" atau menyalin kalimat instruksi ini):
   1) Paragraf langsung 1-2 kalimat ringkas yang menjawab inti pertanyaan.
@@ -468,17 +548,19 @@ PERTANYAAN PENGGUNA TERBARU:
 ${question}`;
 
       const errors: string[] = [];
+      let isOutOfScopeByModel = false;
 
       for (const modelName of GEMINI_MODEL_FALLBACKS) {
         try {
+          const genConfig = modelName.startsWith('gemini-2.5')
+            ? undefined
+            : { thinking_level: 'low' as const };
           const interaction = await withGeminiTimeout(
             ai.interactions.create({
               model: modelName,
               input: userPrompt,
               system_instruction: systemInstruction,
-              generation_config: {
-                thinking_level: 'low',
-              },
+              ...(genConfig ? { generation_config: genConfig } : {}),
               store: false,
             }),
             9500,
@@ -487,7 +569,16 @@ ${question}`;
 
           const text = interaction.output_text?.trim() || '';
           if (text.length > 0) {
-            aiAnswer = sanitizeTanyaAnswer(text, citations.length);
+            const firstLine = text.split('\n')[0] || '';
+            if (
+              text.includes('@@OUT_OF_SCOPE@@') ||
+              /berada di luar (cakupan|ruang lingkup)/i.test(firstLine)
+            ) {
+              isOutOfScopeByModel = true;
+              aiAnswer = cleanOutOfScopeAnswer(text);
+            } else {
+              aiAnswer = sanitizeTanyaAnswer(text, citations.length);
+            }
             engine = 'gemini-live';
             errorReason = undefined;
             break;
@@ -501,6 +592,27 @@ ${question}`;
             break;
           }
         }
+      }
+
+      if (isOutOfScopeByModel) {
+        return NextResponse.json({
+          success: true,
+          outOfScope: true,
+          answer: aiAnswer,
+          engine,
+          errorReason: undefined,
+          citations: [],
+          detectedAsset: null,
+          verifiedCount: 0,
+          hasUnverified: false,
+          corpusStats: {
+            totalAssets: totalAssetsCount,
+            totalReports: totalReportsCount,
+            verifiedReports: totalVerifiedAll,
+            totalEvidences: totalEvidencesCount,
+            totalPapers: totalPapersCount,
+          },
+        });
       }
 
       if (!aiAnswer && errors.length > 0) {

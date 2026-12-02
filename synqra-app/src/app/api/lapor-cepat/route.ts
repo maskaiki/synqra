@@ -96,14 +96,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const detectedAssetId = detectAssetId(
-      extraction.entities.identitas_alat,
-      extraction.transcript,
-      requestedAsset
-    );
+    const detectedAssetId = extraction.isValidReport
+      ? detectAssetId(
+          extraction.entities.identitas_alat,
+          extraction.transcript,
+          requestedAsset
+        )
+      : requestedAsset || '';
 
     return NextResponse.json({
       success: true,
+      isValidReport: extraction.isValidReport,
+      rejectionReason: extraction.rejectionReason,
       status: 'PRADUGA',
       asset_id: detectedAssetId,
       transcript: extraction.transcript,

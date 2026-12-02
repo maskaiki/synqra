@@ -92,6 +92,8 @@ export function getGenAI(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI | null {
 }
 
 export interface LaporCepatExtractionResult {
+  isValidReport: boolean;
+  rejectionReason?: string;
   transcript: string;
   entities: FailureEntities;
   suggestedTitle: string;
@@ -101,12 +103,24 @@ export interface LaporCepatExtractionResult {
   errorReason?: string;
 }
 
+export const EMPTY_FAILURE_ENTITIES: FailureEntities = {
+  identitas_alat: '',
+  gejala: '',
+  kondisi_operasi: '',
+  pemeriksaan_awal: '',
+  praduga_penyebab: '',
+  usulan_tindakan: '',
+  verifikasi: '',
+};
+
 export const SYSTEM_PROMPT_LAPOR_CEPAT = `Anda adalah asisten AI Industrial Engineering & Reliability untuk platform SYNQRA pada Unit 11 (CDU - Crude Distillation Unit) PT Pertamina RU VI Balongan.
-Tugas Anda adalah menganalisis transkrip audio lapangan atau teks narasi campuran Bahasa Indonesia-Inggris dari teknisi kilang, lalu mengekstrak 7 entitas kegagalan peralatan beserta judul & urgensi dalam format JSON murni:
+Tugas Anda adalah menganalisis transkrip audio lapangan atau teks narasi campuran Bahasa Indonesia-Inggris dari teknisi kilang, memvalidasi apakah narasi tersebut benar-benar merupakan laporan teknis peralatan, lalu mengekstrak 7 entitas kegagalan peralatan beserta judul & urgensi dalam format JSON murni:
 
 ${CDU11_ENGINEERING_BRIEF}
 
-SKEMA 9 FIELD JSON WAJIB:
+SKEMA 11 FIELD JSON WAJIB:
+0a. isValidReport (boolean): Isi true HANYA jika transkrip/narasi benar-benar memuat temuan teknis, gejala anomali peralatan, gangguan proses, potensi bahaya, atau near miss pada fasilitas industri/kilang. Isi false jika narasi hanyalah uji coba mikrofon/tes transkrip ("tes tes", "cek sound", "apakah terdeteksi"), omong kosong/candaan/kata tidak jelas, sapaan semata tanpa temuan teknis, atau topik acak non-teknis di luar peralatan industri.
+0b. rejectionReason (string): Jika isValidReport = false, jelaskan dalam 1 kalimat singkat Bahasa Indonesia kenapa laporan ditolak (misal: "Narasi terdeteksi sebagai uji coba mikrofon/transkrip dan tidak memuat gejala atau temuan teknis peralatan."). Jika isValidReport = true, isi string kosong "".
 1. identitas_alat: Kode tag & nama alat spesifik Unit 11 CDU (misal: "Pre-Flash Column 11-C-106", "Hot Preheater 11-E-107 A/B", "Crude Charge Furnace 11-F-101", "Control Valve 11-FV-031").
 2. gejala: Gejala anomali yang teramati langsung (vibrasi, kebocoran, penurunan efisiensi/delta-T, flooding, fouling, korosi).
 3. kondisi_operasi: Kondisi proses saat anomali terjadi (suhu, tekanan, delta-P, laju alir, beban unit).
@@ -118,6 +132,7 @@ SKEMA 9 FIELD JSON WAJIB:
 9. suggestedUrgency: Isi "Mendesak" jika terdapat kebocoran hidrokarbon/H2S/kaustik, panas ekstrem/overheating TMT, vibrasi tinggi/kavitasi kritis, tekanan berbahaya, retak, atau near miss; selain itu isi "Normal".
 
 ATURAN WAJIB:
+- JIKA isValidReport = false: WAJIB kosongkan ("") seluruh 7 field entitas (identitas_alat, gejala, kondisi_operasi, pemeriksaan_awal, praduga_penyebab, usulan_tindakan, verifikasi) dan kosongkan suggestedTitle (""). DILARANG KERAS mengarang kondisi operasi normal, pemeriksaan visual rutin, atau usulan pemantauan rutin pada laporan yang tidak valid atau sekadar testing.
 - Kembalikan HANYA JSON murni sesuai skema yang diminta tanpa markdown code fence.
 - DILARANG menggunakan karakter em-dash atau en-dash; gunakan tanda hubung biasa (-).
 - Gunakan Bahasa Indonesia teknis industri kilang migas yang ringkas, jelas, dan akurat.`;
@@ -204,37 +219,47 @@ export function matchCdu11AssetTag(
 }
 
 const LAPOR_CEPAT_BASE_PROPERTIES = {
+  isValidReport: {
+    type: 'boolean',
+    description:
+      'True hanya jika narasi benar-benar berisi laporan temuan teknis, gejala anomali peralatan, potensi bahaya, atau near miss di fasilitas industri. False jika sekadar tes mic/transkrip, omong kosong, bercanda, atau di luar topik teknis.',
+  },
+  rejectionReason: {
+    type: 'string',
+    description:
+      'Alasan singkat Bahasa Indonesia jika isValidReport bernilai false; kosongkan string jika true.',
+  },
   identitas_alat: {
     type: 'string',
-    description: 'Tag dan nama peralatan industri yang dilaporkan.',
+    description: 'Tag dan nama peralatan industri yang dilaporkan; kosongkan jika isValidReport false.',
   },
   gejala: {
     type: 'string',
-    description: 'Gejala anomali fisik atau operasional yang teramati di lapangan.',
+    description: 'Gejala anomali fisik atau operasional yang teramati di lapangan; kosongkan jika isValidReport false.',
   },
   kondisi_operasi: {
     type: 'string',
-    description: 'Kondisi parameter operasi saat temuan terjadi.',
+    description: 'Kondisi parameter operasi saat temuan terjadi; kosongkan jika isValidReport false.',
   },
   pemeriksaan_awal: {
     type: 'string',
-    description: 'Pemeriksaan awal visual atau instrumen portabel di lapangan.',
+    description: 'Pemeriksaan awal visual atau instrumen portabel di lapangan; kosongkan jika isValidReport false.',
   },
   praduga_penyebab: {
     type: 'string',
-    description: 'Praduga awal akar masalah teknis (bersifat dugaan awal).',
+    description: 'Praduga awal akar masalah teknis (bersifat dugaan awal); kosongkan jika isValidReport false.',
   },
   usulan_tindakan: {
     type: 'string',
-    description: 'Usulan tindakan mitigasi atau inspeksi awal yang aman.',
+    description: 'Usulan tindakan mitigasi atau inspeksi awal yang aman; kosongkan jika isValidReport false.',
   },
   verifikasi: {
     type: 'string',
-    description: 'Tolok ukur verifikasi pasca-perbaikan.',
+    description: 'Tolok ukur verifikasi pasca-perbaikan; kosongkan jika isValidReport false.',
   },
   suggestedTitle: {
     type: 'string',
-    description: 'Judul singkat laporan 5-9 kata merangkum gejala dan tag aset.',
+    description: 'Judul singkat laporan 5-9 kata merangkum gejala dan tag aset; kosongkan jika isValidReport false.',
   },
   suggestedUrgency: {
     type: 'string',
@@ -247,6 +272,8 @@ const LAPOR_CEPAT_TEXT_SCHEMA = {
   type: 'object',
   properties: LAPOR_CEPAT_BASE_PROPERTIES,
   required: [
+    'isValidReport',
+    'rejectionReason',
     'identitas_alat',
     'gejala',
     'kondisi_operasi',
@@ -271,6 +298,8 @@ const LAPOR_CEPAT_AUDIO_SCHEMA = {
   },
   required: [
     'transcript',
+    'isValidReport',
+    'rejectionReason',
     'identitas_alat',
     'gejala',
     'kondisi_operasi',
@@ -286,14 +315,24 @@ const LAPOR_CEPAT_AUDIO_SCHEMA = {
 const NAMEPLATE_SCAN_SCHEMA = {
   type: 'object',
   properties: {
+    isValidNameplate: {
+      type: 'boolean',
+      description:
+        'True HANYA jika foto benar-benar memperlihatkan plat nameplate peralatan industri, stiker/label kode tag aset industri, atau bodi peralatan kilang dengan tulisan kode tag terbaca jelas. WAJIB false untuk foto acak/non-industri seperti kemasan makanan/snack, botol/tumbler, meja, wajah/orang, tangan, laptop, ruangan biasa, atau foto tanpa kode tag alat yang jelas.',
+    },
+    rejectionReason: {
+      type: 'string',
+      description:
+        'Penjelasan singkat Bahasa Indonesia mengapa foto ditolak dan objek apa yang sebenarnya terlihat (misal kemasan makanan/benda di meja tanpa nameplate alat). Kosongkan string jika isValidNameplate true.',
+    },
     assetTag: {
       type: 'string',
       description:
-        'Kode tag persis seperti tertulis pada pelat tag/label/casing (misal 11-C-106, 11-F-101, 11-E-107 A/B, 11-V-101 A/B, 11-P-101 A/B, 11-FV-031), atau Tidak Teridentifikasi.',
+        'Kode tag persis seperti tertulis fisik pada pelat tag/label/casing (misal 11-C-106, 11-F-101, 11-E-107 A/B, 11-V-101 A/B, 11-P-101 A/B, 11-FV-031). WAJIB isi "Tidak Teridentifikasi" jika isValidNameplate false atau tidak ada kode tag tertulis di foto.',
     },
     equipmentType: {
       type: 'string',
-      description: 'Jenis peralatan yang terlihat secara visual dalam Bahasa Indonesia singkat.',
+      description: 'Jenis peralatan industri yang terlihat secara visual; kosongkan jika isValidNameplate false.',
     },
     manufacturer: {
       type: 'string',
@@ -309,26 +348,28 @@ const NAMEPLATE_SCAN_SCHEMA = {
     },
     specifications: {
       type: 'string',
-      description: 'Spesifikasi teknis ringkas yang terbaca dari plat atau ciri mekanis peralatan.',
+      description: 'Spesifikasi teknis ringkas yang terbaca dari plat; kosongkan jika isValidNameplate false.',
     },
     visualObservation: {
       type: 'string',
-      description: '1-2 kalimat teknis ringkas dalam Bahasa Indonesia tentang kondisi fisik aktual peralatan pada foto.',
+      description: '1-2 kalimat ringkas tentang kondisi fisik aktual peralatan pada foto; kosongkan jika isValidNameplate false.',
     },
     hasVisibleAnomaly: {
       type: 'boolean',
-      description: 'True jika tampak anomali visual seperti kebocoran, rembesan, korosi berat, atau kerusakan.',
+      description: 'True hanya jika isValidNameplate true dan tampak anomali visual seperti kebocoran, rembesan, korosi berat, atau kerusakan.',
     },
     suggestedNarrative: {
       type: 'string',
-      description: 'Narasi temuan siap pakai 1-2 kalimat jika hasVisibleAnomaly true, atau string kosong.',
+      description: 'Narasi temuan siap pakai 1-2 kalimat jika isValidNameplate dan hasVisibleAnomaly true, atau string kosong.',
     },
     confidence: {
       type: 'number',
-      description: 'Tingkat keyakinan pembacaan antara 0 dan 1.',
+      description: 'Tingkat keyakinan pembacaan antara 0 dan 1 (wajib 0 jika isValidNameplate false).',
     },
   },
   required: [
+    'isValidNameplate',
+    'rejectionReason',
     'assetTag',
     'equipmentType',
     'manufacturer',
@@ -460,9 +501,99 @@ export function isInvalidKeyError(msg: string): boolean {
 }
 
 interface GeminiParsedPayload extends Partial<FailureEntities> {
+  isValidReport?: boolean;
+  rejectionReason?: string;
   transcript?: string;
   suggestedTitle?: string;
   suggestedUrgency?: string;
+}
+
+const TEST_OR_GIBBERISH_PATTERN =
+  /\b(tes\s*tes|test\s*test|testing|cek\s*(mic|mik|mikrofon|suara|sound|transkrip|audio|rekaman)|uji\s*coba\s*(mic|mik|suara|transkrip|sistem|ai)|apakah\s+(dia\s+)?(langsung\s+)?terdeteksi|antek|ketek|wkwk|haha|hehe|halo\s+halo|coba\s+coba|bla\s*bla|asdf|qwerty)\b/i;
+
+const STRONG_TECHNICAL_SYMPTOM_PATTERN =
+  /(bocor|kebocoran|rembes|rembesan|leak|vibrasi|getar|getaran|overheat|panas\s+(ekstrem|tinggi|berlebih)|hot\s*spot|tmt|fouling|korosi|karat|coking|flooding|kavitasi|stiction|histeresis|trip|alarm|h2s|hcl|nh4cl|kaustik|naftenat|near\s*miss|potensi\s*bahaya|retak|pecah|asap|api|berisik|bunyi\s+abnormal|aus|macet|tersumbat|mampet|tersendat|stroke\s+lambat|delta[- ]?[pt]|pressure\s*drop|dp\s+(naik|tinggi)|efisiensi\s+turun|suhu\s+(naik|turun|tinggi)|tekanan\s+(naik|turun|tinggi)|anomali|kerusakan|kegagalan)/i;
+
+const ANY_INDUSTRIAL_TERM_PATTERN =
+  /(11-[a-z]|p-101|e-201|fcv|pompa|pump|valve|katup|kolom|column|furnace|heater|desalter|exchanger|cooler|fin-?fan|pipa|pipe|seal|bearing|impeller|motor|kompresor|compressor|drum|vessel|tangki|tank|tray|tube|burner|strainer|flange|gasket|packing|stem|aktuator|positioner|sensor|dcs|cdu|kilang|inspeksi|patroli|shift|operasi|operasional)/i;
+
+const MODEL_META_REJECTION_PATTERN =
+  /(tidak ada gejala anomali|pengujian sistem|pengujian transkrip|uji coba transkrip|uji coba mikrofon|bukan laporan teknis|tidak memuat (gejala|temuan)|di luar (konteks|cakupan|ruang lingkup))/i;
+
+export function detectInvalidReportLocally(text: string): {
+  invalid: boolean;
+  reason: string;
+} {
+  const cleaned = stripForbiddenDashes(text).trim();
+  if (cleaned.length < 8) {
+    return {
+      invalid: true,
+      reason:
+        'Narasi terlalu singkat dan belum memuat gejala atau temuan teknis peralatan. Jelaskan kondisi alat yang teramati di lapangan.',
+    };
+  }
+
+  const hasStrongSymptom = STRONG_TECHNICAL_SYMPTOM_PATTERN.test(cleaned);
+  const hasIndustrialTerm = ANY_INDUSTRIAL_TERM_PATTERN.test(cleaned);
+
+  if (TEST_OR_GIBBERISH_PATTERN.test(cleaned) && !hasStrongSymptom) {
+    return {
+      invalid: true,
+      reason:
+        'Narasi terdeteksi sebagai uji coba suara/transkrip atau ucapan tidak relevan dan tidak memuat temuan teknis peralatan. 7 entitas dikosongkan.',
+    };
+  }
+
+  if (!hasStrongSymptom && !hasIndustrialTerm) {
+    return {
+      invalid: true,
+      reason:
+        'Narasi tidak mengandung informasi peralatan industri, gejala anomali, atau temuan keselamatan kerja. 7 entitas dikosongkan.',
+    };
+  }
+
+  return { invalid: false, reason: '' };
+}
+
+function evaluateReportValidity(
+  parsed: GeminiParsedPayload,
+  transcript: string
+): { isValid: boolean; rejectionReason: string } {
+  if (parsed.isValidReport === false) {
+    return {
+      isValid: false,
+      rejectionReason:
+        stripForbiddenDashes(parsed.rejectionReason?.trim() || '') ||
+        'Narasi tidak memuat gejala atau temuan teknis peralatan yang valid. 7 entitas dikosongkan.',
+    };
+  }
+
+  const metaCheckBlob = `${parsed.gejala || ''} ${parsed.praduga_penyebab || ''} ${parsed.suggestedTitle || ''}`;
+  if (MODEL_META_REJECTION_PATTERN.test(metaCheckBlob)) {
+    return {
+      isValid: false,
+      rejectionReason:
+        stripForbiddenDashes(parsed.rejectionReason?.trim() || '') ||
+        'Narasi terdeteksi sebagai pengujian atau tidak memuat indikasi kegagalan peralatan. 7 entitas dikosongkan.',
+    };
+  }
+
+  const localCheck = detectInvalidReportLocally(transcript);
+  if (localCheck.invalid) {
+    return {
+      isValid: false,
+      rejectionReason: localCheck.reason,
+    };
+  }
+
+  return { isValid: true, rejectionReason: '' };
+}
+
+function buildGenerationConfig(modelName: string): { thinking_level?: 'low' } | undefined {
+  if (modelName.startsWith('gemini-2.5')) {
+    return undefined;
+  }
+  return { thinking_level: 'low' };
 }
 
 export async function extractFailureEntitiesFromText(
@@ -470,11 +601,25 @@ export async function extractFailureEntitiesFromText(
   hintAssetId?: string
 ): Promise<LaporCepatExtractionResult> {
   const trimmed = stripForbiddenDashes(text.trim());
+  const localPrecheck = detectInvalidReportLocally(trimmed);
   const ai = getGenAI();
 
   if (!ai) {
+    if (localPrecheck.invalid) {
+      return {
+        isValidReport: false,
+        rejectionReason: localPrecheck.reason,
+        transcript: trimmed,
+        entities: { ...EMPTY_FAILURE_ENTITIES },
+        suggestedTitle: '',
+        suggestedUrgency: 'Normal',
+        engine: 'local-fallback',
+        errorReason: 'GEMINI_API_KEY belum dikonfigurasi di environment.',
+      };
+    }
     const entities = generateLocalFallbackEntities(trimmed, hintAssetId);
     return {
+      isValidReport: true,
       transcript: trimmed,
       entities,
       suggestedTitle: inferFallbackTitle(trimmed, entities),
@@ -491,14 +636,13 @@ export async function extractFailureEntitiesFromText(
 
   for (const modelName of GEMINI_MODEL_FALLBACKS) {
     try {
+      const genConfig = buildGenerationConfig(modelName);
       const interaction = await withGeminiTimeout(
         ai.interactions.create({
           model: modelName,
           input: promptInput,
           system_instruction: SYSTEM_PROMPT_LAPOR_CEPAT,
-          generation_config: {
-            thinking_level: 'low',
-          },
+          ...(genConfig ? { generation_config: genConfig } : {}),
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -516,6 +660,20 @@ export async function extractFailureEntitiesFromText(
       }
 
       const parsed = JSON.parse(cleanJsonString(rawOutput)) as GeminiParsedPayload;
+      const validity = evaluateReportValidity(parsed, trimmed);
+      if (!validity.isValid) {
+        return {
+          isValidReport: false,
+          rejectionReason: validity.rejectionReason,
+          transcript: trimmed,
+          entities: { ...EMPTY_FAILURE_ENTITIES },
+          suggestedTitle: '',
+          suggestedUrgency: 'Normal',
+          engine: 'gemini-live',
+          usedModel: modelName,
+        };
+      }
+
       const entities = normalizeEntities(parsed, trimmed, hintAssetId);
       const suggestedTitle = stripForbiddenDashes(
         parsed.suggestedTitle?.trim() || inferFallbackTitle(trimmed, entities)
@@ -523,6 +681,7 @@ export async function extractFailureEntitiesFromText(
       const suggestedUrgency = normalizeUrgency(parsed.suggestedUrgency, trimmed);
 
       return {
+        isValidReport: true,
         transcript: trimmed,
         entities,
         suggestedTitle,
@@ -540,8 +699,22 @@ export async function extractFailureEntitiesFromText(
     }
   }
 
+  if (localPrecheck.invalid) {
+    return {
+      isValidReport: false,
+      rejectionReason: localPrecheck.reason,
+      transcript: trimmed,
+      entities: { ...EMPTY_FAILURE_ENTITIES },
+      suggestedTitle: '',
+      suggestedUrgency: 'Normal',
+      engine: 'local-fallback',
+      errorReason: errors[0] || 'Semua model Gemini gagal merespons.',
+    };
+  }
+
   const fallbackEntities = generateLocalFallbackEntities(trimmed, hintAssetId);
   return {
+    isValidReport: true,
     transcript: trimmed,
     entities: fallbackEntities,
     suggestedTitle: inferFallbackTitle(trimmed, fallbackEntities),
@@ -603,15 +776,39 @@ export async function extractFromAudio(
   const ai = getGenAI();
 
   if (!ai) {
-    const fallbackText =
-      clientTranscript ||
-      `Lapor dari Unit 11 CDU Balongan pada aset ${hintAssetId || '11-P-101 A/B'}: teramati indikasi anomali operasional saat inspeksi shift.`;
-    const entities = generateLocalFallbackEntities(fallbackText, hintAssetId);
+    if (!clientTranscript) {
+      return {
+        isValidReport: false,
+        rejectionReason:
+          'Layanan AI belum aktif dan tidak ada transkrip suara terbaca. Silakan ketik narasi temuan secara manual.',
+        transcript: '',
+        entities: { ...EMPTY_FAILURE_ENTITIES },
+        suggestedTitle: '',
+        suggestedUrgency: 'Normal',
+        engine: 'local-fallback',
+        errorReason: 'GEMINI_API_KEY belum dikonfigurasi di environment.',
+      };
+    }
+    const localCheck = detectInvalidReportLocally(clientTranscript);
+    if (localCheck.invalid) {
+      return {
+        isValidReport: false,
+        rejectionReason: localCheck.reason,
+        transcript: clientTranscript,
+        entities: { ...EMPTY_FAILURE_ENTITIES },
+        suggestedTitle: '',
+        suggestedUrgency: 'Normal',
+        engine: 'local-fallback',
+        errorReason: 'GEMINI_API_KEY belum dikonfigurasi di environment.',
+      };
+    }
+    const entities = generateLocalFallbackEntities(clientTranscript, hintAssetId);
     return {
-      transcript: fallbackText,
+      isValidReport: true,
+      transcript: clientTranscript,
       entities,
-      suggestedTitle: inferFallbackTitle(fallbackText, entities),
-      suggestedUrgency: inferFallbackUrgency(fallbackText),
+      suggestedTitle: inferFallbackTitle(clientTranscript, entities),
+      suggestedUrgency: inferFallbackUrgency(clientTranscript),
       engine: 'local-fallback',
       errorReason: 'GEMINI_API_KEY belum dikonfigurasi di environment.',
     };
@@ -626,6 +823,7 @@ export async function extractFromAudio(
   // 1. Jalur Utama: Multimodal Audio + Structured JSON dalam 1 pass cepat
   for (const modelName of GEMINI_VISION_MODEL_FALLBACKS) {
     try {
+      const genConfig = buildGenerationConfig(modelName);
       const interaction = await withGeminiTimeout(
         ai.interactions.create({
           model: modelName,
@@ -637,13 +835,11 @@ export async function extractFromAudio(
             },
             {
               type: 'text',
-              text: `${assetContextHint}Transkripsikan rekaman suara teknisi ini secara utuh verbatim ke field "transcript", lalu ekstrak 7 entitas kegagalan industri beserta suggestedTitle dan suggestedUrgency dalam JSON murni.`,
+              text: `${assetContextHint}Transkripsikan rekaman suara teknisi ini secara utuh verbatim ke field "transcript". Evaluasi dulu isValidReport: jika rekaman sekadar tes mic/transkrip, ucapan tidak jelas/bercanda, atau tidak memuat gejala/temuan teknis peralatan, WAJIB set isValidReport=false, isi rejectionReason, dan kosongkan ("") seluruh 7 entitas serta suggestedTitle. Jika valid, ekstrak 7 entitas kegagalan industri beserta suggestedTitle dan suggestedUrgency dalam JSON murni.`,
             },
           ],
           system_instruction: `${SYSTEM_PROMPT_LAPOR_CEPAT}\n10. transcript: Transkrip utuh verbatim dari ucapan teknisi pada rekaman audio (campuran Bahasa Indonesia-Inggris apa adanya, jangan diringkas).\n${vocabHint}`,
-          generation_config: {
-            thinking_level: 'low',
-          },
+          ...(genConfig ? { generation_config: genConfig } : {}),
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -662,10 +858,37 @@ export async function extractFromAudio(
 
       const parsed = JSON.parse(cleanJsonString(rawOutput)) as GeminiParsedPayload;
       const transcript = stripForbiddenDashes(
-        parsed.transcript?.trim() ||
-          clientTranscript ||
-          'Transkrip audio lapangan berhasil diproses.'
+        parsed.transcript?.trim() || clientTranscript || ''
       );
+
+      if (!transcript) {
+        return {
+          isValidReport: false,
+          rejectionReason:
+            'Tidak ada ucapan yang terdengar jelas pada rekaman audio. Silakan rekam ulang lebih dekat ke mikrofon.',
+          transcript: '',
+          entities: { ...EMPTY_FAILURE_ENTITIES },
+          suggestedTitle: '',
+          suggestedUrgency: 'Normal',
+          engine: 'gemini-live',
+          usedModel: modelName,
+        };
+      }
+
+      const validity = evaluateReportValidity(parsed, transcript);
+      if (!validity.isValid) {
+        return {
+          isValidReport: false,
+          rejectionReason: validity.rejectionReason,
+          transcript,
+          entities: { ...EMPTY_FAILURE_ENTITIES },
+          suggestedTitle: '',
+          suggestedUrgency: 'Normal',
+          engine: 'gemini-live',
+          usedModel: modelName,
+        };
+      }
+
       const entities = normalizeEntities(parsed, transcript, hintAssetId);
       const suggestedTitle = stripForbiddenDashes(
         parsed.suggestedTitle?.trim() || inferFallbackTitle(transcript, entities)
@@ -676,6 +899,7 @@ export async function extractFromAudio(
       );
 
       return {
+        isValidReport: true,
         transcript,
         entities,
         suggestedTitle,
@@ -717,21 +941,49 @@ export async function extractFromAudio(
   }
 
   // 3. Fallback Lokal Cerdas (utamakan clientTranscript asli dari mikrofon bila tersedia)
-  const fallbackText =
-    clientTranscript ||
-    'Rekaman suara lapangan Unit 11 CDU: Terdeteksi indikasi anomali operasional pada peralatan. Perlu pemeriksaan awal dan bukti fisik.';
-  const fallbackEntities = generateLocalFallbackEntities(fallbackText, hintAssetId);
+  if (!clientTranscript) {
+    return {
+      isValidReport: false,
+      rejectionReason:
+        'Gagal mentranskripsi audio dengan AI. Coba rekam ulang atau gunakan tab Ketik Teks untuk mencatat temuan.',
+      transcript: '',
+      entities: { ...EMPTY_FAILURE_ENTITIES },
+      suggestedTitle: '',
+      suggestedUrgency: 'Normal',
+      engine: 'local-fallback',
+      errorReason: errors[0] || 'Semua model Gemini gagal memproses audio.',
+    };
+  }
+
+  const localCheck = detectInvalidReportLocally(clientTranscript);
+  if (localCheck.invalid) {
+    return {
+      isValidReport: false,
+      rejectionReason: localCheck.reason,
+      transcript: clientTranscript,
+      entities: { ...EMPTY_FAILURE_ENTITIES },
+      suggestedTitle: '',
+      suggestedUrgency: 'Normal',
+      engine: 'local-fallback',
+      errorReason: errors[0] || 'Semua model Gemini gagal memproses audio.',
+    };
+  }
+
+  const fallbackEntities = generateLocalFallbackEntities(clientTranscript, hintAssetId);
   return {
-    transcript: fallbackText,
+    isValidReport: true,
+    transcript: clientTranscript,
     entities: fallbackEntities,
-    suggestedTitle: inferFallbackTitle(fallbackText, fallbackEntities),
-    suggestedUrgency: inferFallbackUrgency(fallbackText),
+    suggestedTitle: inferFallbackTitle(clientTranscript, fallbackEntities),
+    suggestedUrgency: inferFallbackUrgency(clientTranscript),
     engine: 'local-fallback',
     errorReason: errors[0] || 'Semua model Gemini gagal memproses audio.',
   };
 }
 
 export interface NameplateScanResult {
+  isRejected?: boolean;
+  rejectionReason?: string;
   assetTag: string;
   matchedAssetId: string;
   equipmentType?: string;
@@ -764,6 +1016,7 @@ const PLACEHOLDER_VISION_VALUES = new Set([
   'tidak terlihat',
   'tidak terbaca',
   'tidak ada',
+  'tidak teridentifikasi',
 ]);
 
 function cleanVisionField(value: unknown): string {
@@ -775,64 +1028,83 @@ function cleanVisionField(value: unknown): string {
   return trimmed;
 }
 
+function looksLikeIndustrialTag(tag: string): boolean {
+  const cleaned = tag.trim().toUpperCase();
+  if (!cleaned) return false;
+  // Contoh valid: 11-P-101, 11-C-106, 11-FV-031, P-101A, E-201, FCV-301, V-101
+  return /^[A-Z0-9]{1,5}[-/][A-Z0-9]{1,5}(?:[-/ ][A-Z0-9]{1,5})*$/.test(cleaned) && /\d/.test(cleaned);
+}
+
 export async function scanNameplateFromImage(
   imageBase64: string,
   mimeType: string
 ): Promise<NameplateScanResult> {
-  const defaultAsset = INITIAL_ASSETS.find((a) => a.id === '11-P-101 A/B') || INITIAL_ASSETS[0];
-  const defaultResult: NameplateScanResult = {
-    assetTag: defaultAsset.id,
-    matchedAssetId: defaultAsset.id,
-    equipmentType: defaultAsset.name,
-    manufacturer: 'PT Pertamina RU VI Balongan Catalog',
-    model: defaultAsset.subtitle,
-    serialNumber: `CDU11-${defaultAsset.id.replace(/[^A-Z0-9]/g, '')}`,
-    specifications: defaultAsset.description,
-    visualObservation:
-      'Mode simulasi lokal aktif. Pilih atau unggah ulang foto saat layanan Gemini Vision aktif untuk OCR langsung.',
+  const rejectedFallback = (reason: string, errorReason?: string): NameplateScanResult => ({
+    isRejected: true,
+    rejectionReason: reason,
+    assetTag: 'Ditolak',
+    matchedAssetId: '',
+    equipmentType: '',
+    manufacturer: '',
+    model: '',
+    serialNumber: '',
+    specifications: '',
+    visualObservation: '',
     hasVisibleAnomaly: false,
     suggestedNarrative: '',
-    metadataSource: 'asset-catalog',
-    confidence: 0.92,
+    metadataSource: 'nameplate-ocr',
+    confidence: 0,
     engine: 'local-fallback',
-    isUnknownAsset: false,
-  };
+    errorReason,
+    isUnknownAsset: true,
+  });
 
   const ai = getGenAI();
   if (!ai) {
-    return {
-      ...defaultResult,
-      errorReason: 'GEMINI_API_KEY belum dikonfigurasi di environment.',
-    };
+    return rejectedFallback(
+      'Layanan AI Vision belum aktif sehingga foto tidak dapat diverifikasi sebagai nameplate peralatan. Silakan pilih peralatan secara manual.',
+      'GEMINI_API_KEY belum dikonfigurasi di environment.'
+    );
   }
 
   const cleanMime = (mimeType || '').split(';')[0].trim() || 'image/jpeg';
   const errors: string[] = [];
 
   const tagRoster = INITIAL_ASSETS.map((a) => `${a.id} (${a.name})`).join(', ');
-  const prompt = `Anda adalah engineer reliability kilang migas di Unit 11 (CDU) PT Pertamina RU VI Balongan yang menganalisis foto nameplate ATAU foto lapangan peralatan industri.
+  const prompt = `Anda adalah sistem OCR & Verifikasi Nameplate Industri yang SANGAT KETAT di Unit 11 (CDU) PT Pertamina RU VI Balongan.
 Daftar 66 kode tag terdaftar Unit 11 CDU: ${tagRoster}.
-Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar ponsel bila ini foto layar) dan kembalikan JSON murni sesuai skema.`;
+
+TUGAS WAJIB (IKUTI SECARA KETAT):
+1. Pertama-tama, periksa apakah foto ini BENAR-BENAR menampilkan plat nameplate peralatan industri, label/stiker kode tag peralatan, atau badan mesin/alat kilang yang memiliki tulisan kode tag peralatan terbaca jelas.
+2. WAJIB set isValidNameplate = false dan TOLAK foto jika:
+   - Foto menampilkan objek sehari-hari / non-industri (misalnya kemasan makanan/snack seperti Pocky, botol/tumbler/gelas, meja, tangan, wajah/orang, laptop, ponsel, kertas/buku biasa, ruangan rumah/kantor, pemandangan, dll.), ATAU
+   - Foto tidak memiliki tulisan plat nameplate atau kode tag peralatan industri yang terbaca jelas secara fisik di gambar.
+3. DILARANG KERAS menebak, mengarang, atau memaksakan kecocokan dengan salah satu dari 66 kode tag (seperti 11-P-101 A/B) jika kode tag tersebut TIDAK tercetak/tertulis secara nyata pada foto!
+4. Jika isValidNameplate = false:
+   - assetTag = "Tidak Teridentifikasi"
+   - equipmentType = "", manufacturer = "", model = "", serialNumber = "", specifications = "", visualObservation = "", suggestedNarrative = ""
+   - hasVisibleAnomaly = false, confidence = 0
+   - rejectionReason = jelaskan singkat dalam Bahasa Indonesia objek apa yang terlihat di foto dan tegaskan bahwa foto bukan nameplate atau tidak memiliki kode tag peralatan industri.
+5. Jika isValidNameplate = true: baca persis kode tag & data plat yang tertulis pada foto (abaikan tombol/UI kamera layar ponsel bila ini foto layar) dan kembalikan JSON murni sesuai skema.`;
 
   for (const modelName of GEMINI_VISION_MODEL_FALLBACKS) {
     try {
+      const genConfig = buildGenerationConfig(modelName);
       const interaction = await withGeminiTimeout(
         ai.interactions.create({
           model: modelName,
           input: [
             {
+              type: 'text',
+              text: prompt,
+            },
+            {
               type: 'image',
               data: imageBase64,
               mime_type: cleanMime,
             },
-            {
-              type: 'text',
-              text: prompt,
-            },
           ],
-          generation_config: {
-            thinking_level: 'low',
-          },
+          ...(genConfig ? { generation_config: genConfig } : {}),
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -840,7 +1112,7 @@ Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar po
           },
           store: false,
         }),
-        12000,
+        15000,
         modelName
       );
 
@@ -849,18 +1121,43 @@ Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar po
         throw new Error('Respons Vision kosong dari model.');
       }
 
-      const parsed = JSON.parse(
-        cleanJsonString(rawOutput)
-      ) as Partial<NameplateScanResult>;
+      const parsed = JSON.parse(cleanJsonString(rawOutput)) as Partial<NameplateScanResult> & {
+        isValidNameplate?: boolean;
+      };
 
       const rawTag = cleanVisionField(parsed.assetTag);
-      const rawTypeHint = cleanVisionField(parsed.equipmentType);
-      const matchedObj = matchCdu11AssetTag(
-        rawTag || `${rawTypeHint} ${cleanVisionField(parsed.specifications)}`,
-        INITIAL_ASSETS
-      );
-      const isUnknownAsset = !matchedObj;
+      const matchedObj = rawTag
+        ? matchCdu11AssetTag(rawTag, INITIAL_ASSETS, { strictTagOnly: true })
+        : undefined;
 
+      const hasExplicitTag = Boolean(matchedObj || (rawTag && looksLikeIndustrialTag(rawTag)));
+
+      if (parsed.isValidNameplate === false || !hasExplicitTag) {
+        const reason =
+          cleanVisionField(parsed.rejectionReason) ||
+          'Foto ditolak: tidak ditemukan plat nameplate atau tulisan kode tag peralatan industri yang terbaca jelas pada gambar ini.';
+        return {
+          isRejected: true,
+          rejectionReason: reason,
+          assetTag: 'Ditolak',
+          matchedAssetId: '',
+          equipmentType: '',
+          manufacturer: '',
+          model: '',
+          serialNumber: '',
+          specifications: '',
+          visualObservation: '',
+          hasVisibleAnomaly: false,
+          suggestedNarrative: '',
+          metadataSource: 'nameplate-ocr',
+          confidence: 0,
+          engine: 'gemini-live',
+          usedModel: modelName,
+          isUnknownAsset: true,
+        };
+      }
+
+      const isUnknownAsset = !matchedObj;
       const manufacturer = cleanVisionField(parsed.manufacturer);
       const modelCode = cleanVisionField(parsed.model);
       const serialNumber = cleanVisionField(parsed.serialNumber);
@@ -870,7 +1167,7 @@ Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar po
       const specifications =
         cleanVisionField(parsed.specifications) ||
         matchedObj?.description ||
-        'Data terbaca dari foto lapangan Unit 11 CDU.';
+        'Data terbaca dari foto nameplate peralatan.';
       const visualObservation = cleanVisionField(parsed.visualObservation);
       const hasVisibleAnomaly = Boolean(
         parsed.hasVisibleAnomaly && visualObservation
@@ -888,12 +1185,13 @@ Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar po
       let confidence =
         typeof parsed.confidence === 'number' && !Number.isNaN(parsed.confidence)
           ? parsed.confidence
-          : 0.92;
+          : 0.85;
       if (confidence > 1) confidence = confidence / 100;
       confidence = Math.max(0, Math.min(1, confidence));
 
       return {
-        assetTag: rawTag || matchedObj?.id || 'Tidak Teridentifikasi',
+        isRejected: false,
+        assetTag: matchedObj?.id || rawTag,
         matchedAssetId: matchedObj?.id || '',
         equipmentType,
         manufacturer,
@@ -919,10 +1217,10 @@ Periksa foto fisik peralatannya secara cermat (abaikan tombol/UI kamera layar po
     }
   }
 
-  return {
-    ...defaultResult,
-    errorReason: errors[0] || 'Semua model Gemini Vision gagal memindai foto nameplate.',
-  };
+  return rejectedFallback(
+    'Layanan AI Vision sedang tidak dapat memindai foto saat ini. Coba unggah ulang foto nameplate yang jelas atau pilih peralatan secara manual.',
+    errors[0] || 'Semua model Gemini Vision gagal memindai foto nameplate.'
+  );
 }
 
 export function generateLocalFallbackEntities(

@@ -27,6 +27,7 @@ export interface ChatMessageItem {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  outOfScope?: boolean;
   engine?: 'gemini-live' | 'local-fallback';
   errorReason?: string;
   citations?: CitationItemWithHybrid[];
@@ -491,20 +492,29 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                   {msg.engine === 'gemini-live' ? 'AI Live' : 'Lokal'}
                 </span>
 
-                {msg.detectedAsset && (
+                {msg.outOfScope ? (
                   <>
                     <span className="opacity-40">·</span>
-                    <span className="text-[var(--cyan-dark)]">{msg.detectedAsset}</span>
+                    <span style={{ color: 'var(--amber)' }}>Di Luar Cakupan</span>
                   </>
-                )}
-
-                {typeof msg.verifiedCount === 'number' && (
+                ) : (
                   <>
-                    <span className="opacity-40">·</span>
-                    <span className="inline-flex items-center gap-1 text-[var(--green)]">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {msg.verifiedCount} Verified
-                    </span>
+                    {msg.detectedAsset && (
+                      <>
+                        <span className="opacity-40">·</span>
+                        <span className="text-[var(--cyan-dark)]">{msg.detectedAsset}</span>
+                      </>
+                    )}
+
+                    {typeof msg.verifiedCount === 'number' && msg.verifiedCount > 0 && (
+                      <>
+                        <span className="opacity-40">·</span>
+                        <span className="inline-flex items-center gap-1 text-[var(--green)]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {msg.verifiedCount} Verified
+                        </span>
+                      </>
+                    )}
                   </>
                 )}
 
@@ -744,12 +754,13 @@ export const TanyaSynqraView: React.FC<TanyaSynqraViewProps> = ({
           hour: '2-digit',
           minute: '2-digit',
         }),
+        outOfScope: Boolean(json.outOfScope),
         engine: json.engine,
         errorReason: json.errorReason,
-        citations: hydratedCitations,
-        detectedAsset: json.detectedAsset,
-        verifiedCount: json.verifiedCount,
-        hasUnverified: json.hasUnverified,
+        citations: json.outOfScope ? [] : hydratedCitations,
+        detectedAsset: json.outOfScope ? null : json.detectedAsset,
+        verifiedCount: json.outOfScope ? 0 : json.verifiedCount,
+        hasUnverified: json.outOfScope ? false : json.hasUnverified,
       };
 
       setMessages((prev) => [...prev, assistantMessage]);

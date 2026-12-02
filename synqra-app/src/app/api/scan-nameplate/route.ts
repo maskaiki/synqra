@@ -52,6 +52,8 @@ export async function POST(req: NextRequest) {
       engine: result.engine,
       usedModel: result.usedModel,
       errorReason: result.errorReason,
+      isRejected: Boolean(result.isRejected),
+      rejectionReason: result.rejectionReason,
       isUnknownAsset: result.isUnknownAsset,
       data: result,
     });

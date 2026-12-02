@@ -48,6 +48,8 @@ interface ExtractionMeta {
 }
 
 interface NameplateScanViewState {
+  isRejected?: boolean;
+  rejectionReason?: string;
   thumbnailUrl: string;
   assetTag: string;
   matchedAssetId: string;
@@ -197,6 +199,11 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
   const [isExtracting, setIsExtracting] = useState(false);
   const [entities, setEntities] = useState<FailureEntities | null>(null);
   const [extractionMeta, setExtractionMeta] = useState<ExtractionMeta | null>(null);
+  const [rejectedReportNotice, setRejectedReportNotice] = useState<{
+    reason: string;
+    transcript: string;
+    engine: 'gemini-live' | 'local-fallback';
+  } | null>(null);
   const [reportTitle, setReportTitle] = useState('');
   const [showTranscript, setShowTranscript] = useState(false);
 
@@ -349,6 +356,7 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
   const startRecording = async () => {
     setErrorMsg(null);
     setMicNotice(null);
+    setRejectedReportNotice(null);
     setRecordedBlob(null);
     revokeAudioUrl();
 
@@ -500,8 +508,12 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
         engine?: 'gemini-live' | 'local-fallback';
         usedModel?: string;
         errorReason?: string;
+        isRejected?: boolean;
+        rejectionReason?: string;
         isUnknownAsset?: boolean;
         data?: {
+          isRejected?: boolean;
+          rejectionReason?: string;
           matchedAssetId?: string;
           assetTag?: string;
           equipmentType?: string;
@@ -535,19 +547,22 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
       scanThumbUrlRef.current = nextThumbUrl;
 
       const d = json.data;
+      const isRejected = Boolean(d.isRejected ?? json.isRejected);
+      const rejectionReason = d.rejectionReason || json.rejectionReason || '';
       const isUnknown = Boolean(d.isUnknownAsset ?? json.isUnknownAsset);
-      const matched = d.matchedAssetId || '';
+      const matched = isRejected ? '' : d.matchedAssetId || '';
       const scanPhotoFile = new File(
         [compressed.blob],
         `foto-scan-${(matched || 'alat').toLowerCase()}.jpg`,
         { type: 'image/jpeg' }
       );
 
-      if (!isUnknown && matched && assets.some((a) => a.id === matched)) {
+      if (!isRejected && !isUnknown && matched && assets.some((a) => a.id === matched)) {
         setSelectedAssetId(matched);
       }
 
-      if (!photoFile) {
+      // Hanya lampirkan otomatis sebagai Bukti Awal jika foto lolos verifikasi nameplate
+      if (!isRejected && !photoFile) {
         if (photoPreviewRef.current) {
           URL.revokeObjectURL(photoPreviewRef.current);
         }
@@ -558,19 +573,23 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
       }
 
       setScanResult({
+        isRejected,
+        rejectionReason,
         thumbnailUrl: nextThumbUrl,
-        assetTag: d.assetTag || matched || 'Tidak Teridentifikasi',
+        assetTag: isRejected ? 'Ditolak' : d.assetTag || matched || 'Tidak Teridentifikasi',
         matchedAssetId: matched,
         equipmentType: d.equipmentType || '',
         manufacturer: d.manufacturer || '',
         model: d.model || '',
         serialNumber: d.serialNumber || '',
-        specifications: d.specifications || 'Data terbaca dari foto lapangan.',
-        visualObservation: d.visualObservation || '',
-        hasVisibleAnomaly: Boolean(d.hasVisibleAnomaly),
-        suggestedNarrative: d.suggestedNarrative || '',
+        specifications: isRejected
+          ? ''
+          : d.specifications || 'Data terbaca dari foto lapangan.',
+        visualObservation: isRejected ? '' : d.visualObservation || '',
+        hasVisibleAnomaly: isRejected ? false : Boolean(d.hasVisibleAnomaly),
+        suggestedNarrative: isRejected ? '' : d.suggestedNarrative || '',
         metadataSource: d.metadataSource,
-        confidence: typeof d.confidence === 'number' ? d.confidence : 0.92,
+        confidence: isRejected ? 0 : typeof d.confidence === 'number' ? d.confidence : 0.85,
         engine: d.engine || json.engine || 'local-fallback',
         usedModel: d.usedModel || json.usedModel,
         errorReason: d.errorReason || json.errorReason,
@@ -662,6 +681,7 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
     }
 
     setIsExtracting(true);
+    setRejectedReportNotice(null);
     try {
       let res: Response;
       if (useAudio && activeAudioBlob) {
@@ -691,6 +711,8 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
 
       const json = (await res.json()) as {
         success?: boolean;
+        isValidReport?: boolean;
+        rejectionReason?: string;
         transcript?: string;
         asset_id?: string;
         suggestedTitle?: string;
@@ -709,6 +731,35 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
       const rawTranscript = json.transcript || narrative.trim();
       if (rawTranscript && (useAudio || !narrative.trim())) {
         setNarrative(rawTranscript);
+      }
+
+      // Bila laporan tidak jelas / uji coba mic / non-teknis -> kosongkan 7 entitas & jangan auto-isi
+      if (json.isValidReport === false) {
+        setEntities({
+          identitas_alat: '',
+          gejala: '',
+          kondisi_operasi: '',
+          pemeriksaan_awal: '',
+          praduga_penyebab: '',
+          usulan_tindakan: '',
+          verifikasi: '',
+        });
+        setReportTitle('');
+        setExtractionMeta({
+          engine: json.engine || 'local-fallback',
+          usedModel: json.usedModel,
+          errorReason: json.errorReason,
+          transcript: rawTranscript,
+          sourceMode: useAudio ? 'audio' : 'text',
+        });
+        setRejectedReportNotice({
+          reason:
+            json.rejectionReason ||
+            'Narasi tidak memuat gejala atau temuan teknis peralatan. 7 entitas praduga dikosongkan.',
+          transcript: rawTranscript,
+          engine: json.engine || 'local-fallback',
+        });
+        return;
       }
 
       if (json.asset_id && assets.some((a) => a.id === json.asset_id)) {
@@ -983,6 +1034,67 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
           )}
 
           {scanResult && (() => {
+            if (scanResult.isRejected) {
+              return (
+                <div
+                  role="alert"
+                  style={{
+                    backgroundColor: 'var(--red-bg)',
+                    borderColor: 'var(--red-border)',
+                  }}
+                  className="p-4 sm:p-5 rounded-3xl border space-y-3 animate-fade-in"
+                >
+                  <div className="flex flex-col sm:flex-row gap-3.5 items-start">
+                    <img
+                      src={scanResult.thumbnailUrl}
+                      alt="Foto ditolak bukan nameplate"
+                      className="w-20 h-20 rounded-2xl object-cover bg-[var(--surface)] shadow-sm shrink-0 opacity-85"
+                    />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                          style={{ color: 'var(--red)' }}
+                          className="font-heading font-bold text-base inline-flex items-center gap-2"
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>Foto Ditolak: Bukan Nameplate / Tag Alat</span>
+                        </div>
+                        <span
+                          style={{ color: 'var(--red)' }}
+                          className="text-xs font-heading font-bold"
+                        >
+                          {scanResult.engine === 'gemini-live' ? 'AI Live · Ditolak' : 'Gagal Pindai'}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-[var(--ink)] leading-relaxed m-0">
+                        {scanResult.rejectionReason ||
+                          'Foto ini tidak memuat plat nameplate atau tulisan kode tag peralatan industri yang terbaca jelas.'}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => nameplateInputRef.current?.click()}
+                          className="px-3.5 py-2 rounded-full bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--cyan)] text-[var(--ink)] font-heading font-bold text-xs inline-flex items-center gap-1.5"
+                        >
+                          <Scan className="w-3.5 h-3.5 text-[var(--cyan-dark)]" />
+                          <span>Scan Ulang Foto Nameplate</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setScanResult(null)}
+                          className="px-3 py-2 rounded-full text-xs font-heading font-bold text-[var(--ink-soft)] hover:text-[var(--ink)]"
+                        >
+                          Tutup
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
             const matchedCatalogAsset =
               !scanResult.isUnknownAsset && scanResult.matchedAssetId
                 ? assets.find((a) => a.id === scanResult.matchedAssetId)
@@ -1414,6 +1526,66 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
             </div>
           )}
 
+          {rejectedReportNotice && (
+            <div
+              role="alert"
+              style={{
+                backgroundColor: 'var(--amber-bg)',
+                borderColor: 'var(--amber)',
+              }}
+              className="p-4 sm:p-5 rounded-2xl border-l-[3.5px] space-y-3 animate-fade-in"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle
+                  className="w-5 h-5 shrink-0 mt-0.5"
+                  style={{ color: 'var(--amber)' }}
+                />
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="font-heading font-bold text-sm text-[var(--ink)]">
+                    Narasi Tidak Valid — 7 Entitas Praduga Dikosongkan
+                  </div>
+                  <p className="text-sm text-[var(--ink)] leading-relaxed m-0">
+                    {rejectedReportNotice.reason}
+                  </p>
+                  {rejectedReportNotice.transcript && (
+                    <div className="px-3 py-2 rounded-xl bg-[var(--surface)] border border-[var(--line-soft)] text-sm text-[var(--ink-soft)]">
+                      <span className="font-heading font-bold text-[var(--ink)]">
+                        Transkrip terbaca:{' '}
+                      </span>
+                      &ldquo;{rejectedReportNotice.transcript}&rdquo;
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectedReportNotice(null);
+                        setInputMode('text');
+                      }}
+                      className="px-3.5 py-2 rounded-full bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--cyan)] text-[var(--ink)] font-heading font-bold text-xs inline-flex items-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[var(--cyan-dark)]" />
+                      <span>Perbaiki Narasi</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectedReportNotice(null);
+                        setShowTranscript(true);
+                        setStepDir('next');
+                        setActiveStep(3);
+                        setHighestStep(3);
+                      }}
+                      className="px-3.5 py-2 rounded-full text-xs font-heading font-bold text-[var(--ink-soft)] hover:text-[var(--ink)] underline"
+                    >
+                      Tetap Buka Form Kosong (Isi Manual)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               key={errorMsg}
@@ -1696,17 +1868,28 @@ export const LaporCepatView: React.FC<LaporCepatViewProps> = ({
               <ArrowLeft className="w-4 h-4 nudge-back" />
               <span>Ubah Narasi</span>
             </button>
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={handleSubmitReport}
-              className="group px-5 py-2.5 rounded-full bg-[#087F5B] hover:bg-[#066346] text-white font-heading font-bold text-sm inline-flex items-center gap-2 shadow-md disabled:opacity-50"
-            >
-              <span>
-                {isSubmitting ? 'Menyimpan...' : 'Kirim Laporan (Status Praduga)'}
-              </span>
-              <ArrowRight className="w-4 h-4 nudge-x" />
-            </button>
+            <div className="flex flex-col items-end gap-1">
+              <button
+                type="button"
+                disabled={
+                  isSubmitting ||
+                  !entities.identitas_alat.trim() ||
+                  !entities.gejala.trim()
+                }
+                onClick={handleSubmitReport}
+                className="group px-5 py-2.5 rounded-full bg-[#087F5B] hover:bg-[#066346] text-white font-heading font-bold text-sm inline-flex items-center gap-2 shadow-md disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span>
+                  {isSubmitting ? 'Menyimpan...' : 'Kirim Laporan (Status Praduga)'}
+                </span>
+                <ArrowRight className="w-4 h-4 nudge-x" />
+              </button>
+              {(!entities.identitas_alat.trim() || !entities.gejala.trim()) && (
+                <span className="text-xs font-semibold text-[var(--ink-soft)]">
+                  Lengkapi minimal Identitas Alat dan Gejala Teramati sebelum mengirim.
+                </span>
+              )}
+            </div>
           </div>
         </section>
       )}
